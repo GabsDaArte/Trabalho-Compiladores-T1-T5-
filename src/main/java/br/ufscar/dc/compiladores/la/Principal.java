@@ -44,14 +44,25 @@ public class Principal {
 
             // Só faz análise semântica se NÃO teve erro sintático
             if (!listener.erroSintatico) {
-
                 AnalisadorSemantico semantico = new AnalisadorSemantico();
                 semantico.visit(arvore);
 
-                // imprime erros semânticos
-                for (String erro : semantico.getErros()) {
-                    writer.println(erro);
+                // Se tem erros semânticos, imprime e aborta a geração de código
+                if (!semantico.getErros().isEmpty()) {
+                    for (String erro : semantico.getErros()) {
+                        writer.println(erro);
+                    }
+                    writer.println("Fim da compilacao");
+                } else {
+                    // Sem erros! Chama o Gerador de Código C
+                    GeradorC gerador = new GeradorC();
+                    gerador.visitPrograma(arvore);
+
+                    // Salva o código C final no arquivo de saída
+                    writer.print(gerador.saida.toString());
                 }
+            } else {
+                writer.println("Fim da compilacao");
             }
 
             writer.println("Fim da compilacao");
