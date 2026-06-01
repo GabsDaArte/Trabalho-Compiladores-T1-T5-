@@ -4,6 +4,7 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
 
     public StringBuilder saida = new StringBuilder();
     public TabelaDeSimbolos tabela = new TabelaDeSimbolos();
+    public StringBuilder funcoes = new StringBuilder();
 
     // Mapeamento principal do algoritmo
     @Override
@@ -11,6 +12,14 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         saida.append("#include <stdio.h>\n");
         saida.append("#include <stdlib.h>\n");
         saida.append("#include <string.h>\n\n");
+
+
+        // gera funções e procedimentos
+        visit(ctx.declaracoes());
+
+        // coloca funções antes da main
+        saida.append(funcoes);
+
         saida.append("int main() {\n");
 
         // Visita o corpo do algoritmo (declarações locais e comandos)
@@ -113,6 +122,34 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         // 5: Verificar se a regra possui um "senao". Se sim, gerar o "else {\n" e visitar os comandos dele.
         // 6: Fechar a chave do IF "}\n".
 
+        String condicao =
+                traduzExpressao(
+                        ctx.expressao().getText()
+                );
+
+        saida.append("    if (")
+                .append(condicao)
+                .append(") {\n");
+
+        int qtdCmds = ctx.cmd().size();
+
+        for (int i = 0; i < qtdCmds; i++) {
+            visit(ctx.cmd(i));
+        }
+
+        if (ctx.T_SENAO() != null) {
+
+            saida.append("    } else {\n");
+
+            int metade = qtdCmds / 2;
+
+            for (int i = metade; i < qtdCmds; i++) {
+                visit(ctx.cmd(i));
+            }
+        }
+
+        saida.append("    }\n");
+
         return null;
     }
 
@@ -123,8 +160,24 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         // 3: Percorrer e visitar todos os comandos dentro do laço enquanto.
         // 4: Fechar a chave "}\n".
 
+        String condicao =
+                traduzExpressao(
+                        ctx.expressao().getText()
+                );
+
+        saida.append("    while (")
+                .append(condicao)
+                .append(") {\n");
+
+        for (var cmd : ctx.cmd()) {
+            visit(cmd);
+        }
+
+        saida.append("    }\n");
+
         return null;
     }
+
 
     @Override
     public Void visitCmdPara(LAParser.CmdParaContext ctx) {
@@ -133,6 +186,29 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         // 3: Montar a estrutura do for em C: "for (var = inicio; var <= fim; var++) {\n"
         // 4: Visitar os comandos de dentro do laço.
         // 5: Fechar a chave do for.
+        String var = ctx.IDENT().getText();
+
+        String inicio = ctx.exp_aritmetica(0).getText();
+
+        String fim = ctx.exp_aritmetica(1).getText();
+
+        saida.append("    for (")
+                .append(var)
+                .append(" = ")
+                .append(inicio)
+                .append("; ")
+                .append(var)
+                .append(" <= ")
+                .append(fim)
+                .append("; ")
+                .append(var)
+                .append("++) {\n");
+
+        for (var cmd : ctx.cmd()) {
+            visit(cmd);
+        }
+
+        saida.append("    }\n");
 
         return null;
     }
@@ -146,6 +222,73 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         // 4: Para cada case, visitar os comandos e adicionar um "break;\n" no final.
         // 5: Verificar se existe um comando "senao" (que funciona como o 'default' do switch em C) e visitá-lo.
         // 6: Fechar a chave do switch.
+
+
+        String expressao =
+                ctx.exp_aritmetica().getText();
+
+        saida.append("    switch (")
+                .append(expressao)
+                .append(") {\n");
+
+        for (var item :
+                ctx.selecao().item_selecao()) {
+
+            for (var intervalo :
+                    item.constantes().numero_intervalo()) {
+
+                int inicio =
+                        Integer.parseInt(
+                                intervalo.NUM_INT(0).getText()
+                        );
+
+                int fim = inicio;
+
+                if (intervalo.NUM_INT().size() > 1) {
+
+                    fim =
+                            Integer.parseInt(
+                                    intervalo.NUM_INT(1).getText()
+                            );
+                }
+
+                for (int i = inicio;
+                     i <= fim;
+                     i++) {
+
+                    saida.append("        case ")
+                            .append(i)
+                            .append(":\n");
+                }
+            }
+
+            for (var cmd :
+                    item.cmd()) {
+
+                visit(cmd);
+            }
+
+            saida.append("            break;\n");
+        }
+
+        if (ctx.T_SENAO() != null) {
+
+            saida.append("        default:\n");
+
+            int totalCmds =
+                    ctx.cmd().size();
+
+            for (int i = 0;
+                 i < totalCmds;
+                 i++) {
+
+                visit(ctx.cmd(i));
+            }
+
+            saida.append("            break;\n");
+        }
+
+        saida.append("    }\n");
 
         return null;
     }
@@ -165,6 +308,117 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         // 7: Visitar os comandos da função.
         // 8: Fechar a chave da função "}\n".
 
+
+        String nome = ctx.IDENT().getText();
+
+        String tipoRetorno;
+
+        if (ctx.T_FUNCAO() != null) {
+
+            String tipoLA =
+                    ctx.tipo_estendido().getText();
+
+            switch (tipoLA) {
+
+                case "inteiro":
+                    tipoRetorno = "int";
+                    break;
+
+                case "real":
+                    tipoRetorno = "float";
+                    break;
+
+                case "literal":
+                    tipoRetorno = "char*";
+                    break;
+
+                case "logico":
+                    tipoRetorno = "int";
+                    break;
+
+                default:
+                    tipoRetorno = "void";
+            }
+
+        } else {
+            tipoRetorno = "void";
+        }
+
+        saida.append("\n");
+        saida.append(tipoRetorno)
+                .append(" ")
+                .append(nome)
+                .append("(");
+
+        if (ctx.parametros() != null) {
+
+            boolean primeiro = true;
+
+            for (var parametro :
+                    ctx.parametros().parametro()) {
+
+                String tipoLA =
+                        parametro.tipo_estendido().getText();
+
+                String tipoC;
+
+                switch (tipoLA) {
+
+                    case "inteiro":
+                        tipoC = "int";
+                        break;
+
+                    case "real":
+                        tipoC = "float";
+                        break;
+
+                    case "literal":
+                        tipoC = "char*";
+                        break;
+
+                    case "logico":
+                        tipoC = "int";
+                        break;
+
+                    default:
+                        tipoC = "int";
+                }
+
+                for (var id :
+                        parametro.identificador()) {
+
+                    if (!primeiro) {
+                        saida.append(", ");
+                    }
+
+                    saida.append(tipoC)
+                            .append(" ")
+                            .append(id.getText());
+
+                    primeiro = false;
+                }
+            }
+        }
+
+        saida.append(") {\n");
+
+        for (var decl :
+                ctx.declaracao_local()) {
+
+            visit(decl);
+        }
+
+        for (var cmd :
+                ctx.cmd()) {
+
+            visit(cmd);
+        }
+
+        saida.append("}\n\n");
+
+
+
+
         return null;
     }
 
@@ -175,6 +429,25 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         // 3: Percorrer as expressões passadas como argumento e concatená-las separadas por vírgula.
         // 4: Fechar os parênteses e colocar ponto e vírgula: ");\n"
 
+        saida.append("    ")
+                .append(ctx.IDENT().getText())
+                .append("(");
+
+        for (int i = 0;
+             i < ctx.expressao().size();
+             i++) {
+
+            if (i > 0) {
+                saida.append(", ");
+            }
+
+            saida.append(
+                    ctx.expressao(i).getText()
+            );
+        }
+
+        saida.append(");\n");
+
         return null;
     }
 
@@ -183,10 +456,29 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         // 1: Obter o texto da expressão que está sendo retornada.
         // 2: Gerar o comando em C: "return expressao;\n".
 
+        saida.append("    return ")
+                .append(
+                        ctx.expressao().getText()
+                )
+                .append(";\n");
+
         return null;
     }
 
     // Funções auxiliares para tipagem
+    private String traduzExpressao(String expr) {
+
+        expr = expr.replace("<>", "!=");
+
+        expr = expr.replaceAll("(?<![<>!])=(?!=)", "==");
+
+        expr = expr.replace(" e ", " && ");
+        expr = expr.replace(" ou ", " || ");
+        expr = expr.replace("nao ", "!");
+
+        return expr;
+    }
+    
     private TabelaDeSimbolos.TipoLA getTipoLA(String tipo) {
         switch (tipo) {
             case "inteiro": return TabelaDeSimbolos.TipoLA.INTEIRO;
