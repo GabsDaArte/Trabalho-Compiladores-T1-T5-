@@ -1,10 +1,12 @@
 package br.ufscar.dc.compiladores.la;
+import java.util.HashMap;
 
 public class GeradorC extends LAParserBaseVisitor<Void> {
 
     public StringBuilder saida = new StringBuilder();
     public TabelaDeSimbolos tabela = new TabelaDeSimbolos();
     public StringBuilder funcoes = new StringBuilder();
+    public HashMap<String, java.util.ArrayList<String>> tiposRegistro = new HashMap<>();
 
     // Mapeamento principal do algoritmo
     @Override
@@ -35,22 +37,113 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
     public Void visitDeclaracao_local(LAParser.Declaracao_localContext ctx) {
         if (ctx.T_DECLARE() != null) {
             String tipoLA = ctx.variavel().tipo().getText();
-            TabelaDeSimbolos.TipoLA tipo = getTipoLA(tipoLA);
-            String tipoC = "";
 
-            if (tipo == TabelaDeSimbolos.TipoLA.INTEIRO) tipoC = "int";
-            else if (tipo == TabelaDeSimbolos.TipoLA.REAL) tipoC = "float";
-            else if (tipo == TabelaDeSimbolos.TipoLA.LITERAL) tipoC = "char";
+            // Verifica se é ponteiro
+            boolean isPonteiro = false;
+            if (tipoLA.startsWith("^")) {
+                isPonteiro = true;
+                tipoLA = tipoLA.substring(1);
+            }
 
-            for (var identCtx : ctx.variavel().identificador()) {
-                String nome = identCtx.getText();
-                tabela.adicionar(nome, tipo, TabelaDeSimbolos.Categoria.VARIAVEL);
+            // Se a declaração for um registro inline
+            // Se a declaração for um registro inline
+            if (ctx.variavel().tipo().registro() != null) {
+                for (var identCtx : ctx.variavel().identificador()) {
+                    String nomeVar = identCtx.getText();
+                    saida.append("    struct {\n");
 
-                if (tipo == TabelaDeSimbolos.TipoLA.LITERAL) {
-                    saida.append("    ").append(tipoC).append(" ").append(nome).append("[80];\n");
-                } else {
-                    saida.append("    ").append(tipoC).append(" ").append(nome).append(";\n");
+                    // Lê os campos internos do registro
+                    for (var varCtx : ctx.variavel().tipo().registro().variavel()) {
+                        String tipoCampoLA = varCtx.tipo().getText();
+                        TabelaDeSimbolos.TipoLA tipoCampo = getTipoLA(tipoCampoLA);
+                        String tipoCampoC = (tipoCampo == TabelaDeSimbolos.TipoLA.INTEIRO) ? "int" :
+                                (tipoCampo == TabelaDeSimbolos.TipoLA.REAL) ? "float" : "char";
+
+                        for (var idCampoCtx : varCtx.identificador()) {
+                            String nomeCampo = idCampoCtx.getText();
+
+                            // NOVO: Limpa colchetes antes de salvar na tabela
+                            String nomeTabela = (nomeVar + "." + nomeCampo).replaceAll("\\[.*?\\]", "");
+                            tabela.adicionar(nomeTabela, tipoCampo, TabelaDeSimbolos.Categoria.VARIAVEL);
+
+                            if (tipoCampo == TabelaDeSimbolos.TipoLA.LITERAL) {
+                                saida.append("        ").append(tipoCampoC).append(" ").append(nomeCampo).append("[80];\n");
+                            } else {
+                                saida.append("        ").append(tipoCampoC).append(" ").append(nomeCampo).append(";\n");
+                            }
+                        }
+                    }
+                    saida.append("    } ").append(nomeVar).append(";\n");
                 }
+            }
+            // Se for um tipo básico ou tipo customizado
+            else {
+                TabelaDeSimbolos.TipoLA tipo = getTipoLA(tipoLA);
+                String tipoC = "";
+
+                if (tipo == TabelaDeSimbolos.TipoLA.INTEIRO) tipoC = "int";
+                else if (tipo == TabelaDeSimbolos.TipoLA.REAL) tipoC = "float";
+                else if (tipo == TabelaDeSimbolos.TipoLA.LITERAL) tipoC = "char";
+                else tipoC = tipoLA; // Se for tipo customizado, usa o próprio nome!
+
+                if (isPonteiro) tipoC += "*";
+
+                for (var identCtx : ctx.variavel().identificador()) {
+                    String nome = identCtx.getText();
+
+                    // Limpa colchetes antes de salvar na tabela
+                    String nomeTabela = nome.replaceAll("\\[.*?\\]", "");
+                    tabela.adicionar(nomeTabela, tipo, TabelaDeSimbolos.Categoria.VARIAVEL);
+
+                    // Se a variável é um tipo customizado, traz os campos dela para a tabela
+                    if (tiposRegistro.containsKey(tipoLA)) {
+                        for (String campo : tiposRegistro.get(tipoLA)) {
+                            String[] partes = campo.split(":"); // separa "nomeCampo:tipo"
+                            tabela.adicionar(nomeTabela + "." + partes[0], getTipoLA(partes[1]), TabelaDeSimbolos.Categoria.VARIAVEL);
+                        }
+                    }
+
+                    if (tipo == TabelaDeSimbolos.TipoLA.LITERAL) {
+                        saida.append("    ").append(tipoC).append(" ").append(nome).append("[80];\n");
+                    } else {
+                        saida.append("    ").append(tipoC).append(" ").append(nome).append(";\n");
+                    }
+                }
+            }
+        }
+        // Constantes
+        else if (ctx.T_CONSTANTE() != null) {
+            String nome = ctx.IDENT().getText();
+            String valor = ctx.valor_constante().getText();
+            saida.append("#define ").append(nome).append(" ").append(valor).append("\n");
+        }
+        // Criação de tipos customizados
+        else if (ctx.T_TIPO() != null) {
+            String nomeTipo = ctx.IDENT().getText();
+
+            if (ctx.tipo().registro() != null) {
+                saida.append("    typedef struct {\n");
+                java.util.ArrayList<String> campos = new java.util.ArrayList<>();
+
+                for (var varCtx : ctx.tipo().registro().variavel()) {
+                    String tipoCampoLA = varCtx.tipo().getText();
+                    String tipoCampoC = tipoCampoLA.equals("inteiro") ? "int" :
+                            tipoCampoLA.equals("real") ? "float" : "char";
+
+                    for (var idCampoCtx : varCtx.identificador()) {
+                        String nomeCampo = idCampoCtx.getText();
+                        // Salva para quando formos declarar variáveis deste tipo
+                        campos.add(nomeCampo + ":" + tipoCampoLA);
+
+                        if (tipoCampoLA.equals("literal")) {
+                            saida.append("        ").append(tipoCampoC).append(" ").append(nomeCampo).append("[80];\n");
+                        } else {
+                            saida.append("        ").append(tipoCampoC).append(" ").append(nomeCampo).append(";\n");
+                        }
+                    }
+                }
+                tiposRegistro.put(nomeTipo, campos);
+                saida.append("    } ").append(nomeTipo).append(";\n");
             }
         }
         return null;
@@ -61,7 +154,10 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
     public Void visitCmdLeia(LAParser.CmdLeiaContext ctx) {
         for (var ident : ctx.identificador()) {
             String nome = ident.getText();
-            TabelaDeSimbolos.TipoLA tipo = tabela.verificar(nome);
+
+            // Limpa colchetes ao procurar na tabela
+            String nomeTabela = nome.replaceAll("\\[.*?\\]", "");
+            TabelaDeSimbolos.TipoLA tipo = tabela.verificar(nomeTabela);
 
             if (tipo == TabelaDeSimbolos.TipoLA.INTEIRO) {
                 saida.append("    scanf(\"%d\", &").append(nome).append(");\n");
@@ -101,65 +197,49 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
     public Void visitCmdAtribuicao(LAParser.CmdAtribuicaoContext ctx) {
         String nomeVar = ctx.identificador().getText();
         String expressao = ctx.expressao().getText();
-        TabelaDeSimbolos.TipoLA tipo = tabela.verificar(nomeVar);
+
+        // Limpa colchetes ao procurar na tabela
+        String nomeTabela = nomeVar.replaceAll("\\[.*?\\]", "");
+        TabelaDeSimbolos.TipoLA tipo = tabela.verificar(nomeTabela);
+
+        // Verifica se o lado esquerdo tem o circunflexo (ponteiro)
+        String ponteiro = ctx.T_CIRCUNFLEXO() != null ? "*" : "";
 
         // Strings em C não aceitam '=', exigem strcpy()
-        if (tipo == TabelaDeSimbolos.TipoLA.LITERAL) {
+        if (tipo == TabelaDeSimbolos.TipoLA.LITERAL && ponteiro.isEmpty()) {
             saida.append("    strcpy(").append(nomeVar).append(", ").append(expressao).append(");\n");
         } else {
-            saida.append("    ").append(nomeVar).append(" = ").append(expressao).append(";\n");
+            // Adiciona o asterisco (se existir) antes do nome da variável
+            saida.append("    ").append(ponteiro).append(nomeVar).append(" = ").append(expressao).append(";\n");
         }
         return null;
     }
 
     @Override
     public Void visitCmdSe(LAParser.CmdSeContext ctx) {
-        // 1: Obter o texto da expressão do IF.
-        // 2: Fazer um ".replace()" na string da expressão para traduzir os operadores de LA para C
-        //         (Ex: "=" vira "==", "<>" vira "!=", "e" vira "&&", "ou" vira "||", "nao" vira "!").
-        // 3: Gerar a abertura do IF no C (ex: saida.append("if (...) {\n"); )
-        // 4: Visitar os comandos que ficam dentro do "entao".
-        // 5: Verificar se a regra possui um "senao". Se sim, gerar o "else {\n" e visitar os comandos dele.
-        // 6: Fechar a chave do IF "}\n".
+        String condicao = traduzExpressao(ctx.expressao().getText());
 
-        String condicao =
-                traduzExpressao(
-                        ctx.expressao().getText()
-                );
+        saida.append("    if (").append(condicao).append(") {\n");
 
-        saida.append("    if (")
-                .append(condicao)
-                .append(") {\n");
+        boolean temSenao = false;
 
-        int qtdCmds = ctx.cmd().size();
-
-        for (int i = 0; i < qtdCmds; i++) {
-            visit(ctx.cmd(i));
-        }
-
-        if (ctx.T_SENAO() != null) {
-
-            saida.append("    } else {\n");
-
-            int metade = qtdCmds / 2;
-
-            for (int i = metade; i < qtdCmds; i++) {
-                visit(ctx.cmd(i));
+        // Percorremos os nós filhos para separar exatamente o que é do IF e o que é do ELSE
+        for (org.antlr.v4.runtime.tree.ParseTree child : ctx.children) {
+            if (child.getText().equals("senao")) {
+                saida.append("    } else {\n");
+                temSenao = true;
+            } else if (child instanceof LAParser.CmdContext) {
+                // Visita o comando (seja no if ou no else)
+                visit(child);
             }
         }
 
         saida.append("    }\n");
-
         return null;
     }
 
     @Override
     public Void visitCmdEnquanto(LAParser.CmdEnquantoContext ctx) {
-        // 1: Obter a expressão e traduzir os operadores lógicos/relacionais para a sintaxe do C.
-        // 2: Gerar o "while (...) {\n" na variável 'saida'.
-        // 3: Percorrer e visitar todos os comandos dentro do laço enquanto.
-        // 4: Fechar a chave "}\n".
-
         String condicao =
                 traduzExpressao(
                         ctx.expressao().getText()
@@ -178,14 +258,24 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
         return null;
     }
 
+    @Override
+    public Void visitCmdFaca(LAParser.CmdFacaContext ctx) {
+        saida.append("    do {\n");
+
+        for (var cmd : ctx.cmd()) {
+            visit(cmd);
+        }
+
+        String condicao = traduzExpressao(ctx.expressao().getText());
+
+        saida.append("    } while (").append(condicao).append(");\n");
+
+        return null;
+    }
+
 
     @Override
     public Void visitCmdPara(LAParser.CmdParaContext ctx) {
-        // 1: Obter o nome da variável de controle (ex: 'i').
-        // 2: Obter a expressão aritmética de INÍCIO e a de FIM.
-        // 3: Montar a estrutura do for em C: "for (var = inicio; var <= fim; var++) {\n"
-        // 4: Visitar os comandos de dentro do laço.
-        // 5: Fechar a chave do for.
         String var = ctx.IDENT().getText();
 
         String inicio = ctx.exp_aritmetica(0).getText();
@@ -215,100 +305,49 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
 
     @Override
     public Void visitCmdCaso(LAParser.CmdCasoContext ctx) {
-        // 1: Obter a expressão que está sendo avaliada no 'caso'.
-        // 2: Gerar a abertura do switch: "switch (...) {\n".
-        // 3: Fazer um laço para percorrer as seleções (item_selecao).
-        //         Atenção: Em LA, pode ser um intervalo (ex: 1..5). Se for intervalo, gerar um "case" para cada número!
-        // 4: Para cada case, visitar os comandos e adicionar um "break;\n" no final.
-        // 5: Verificar se existe um comando "senao" (que funciona como o 'default' do switch em C) e visitá-lo.
-        // 6: Fechar a chave do switch.
+        String expressao = ctx.exp_aritmetica().getText();
 
+        saida.append("    switch (").append(expressao).append(") {\n");
 
-        String expressao =
-                ctx.exp_aritmetica().getText();
-
-        saida.append("    switch (")
-                .append(expressao)
-                .append(") {\n");
-
-        for (var item :
-                ctx.selecao().item_selecao()) {
-
-            for (var intervalo :
-                    item.constantes().numero_intervalo()) {
-
-                int inicio =
-                        Integer.parseInt(
-                                intervalo.NUM_INT(0).getText()
-                        );
-
+        // Visita os casos normais
+        for (var item : ctx.selecao().item_selecao()) {
+            for (var intervalo : item.constantes().numero_intervalo()) {
+                int inicio = Integer.parseInt(intervalo.NUM_INT(0).getText());
                 int fim = inicio;
 
+                // Trata casos de intervalo como 1..5
                 if (intervalo.NUM_INT().size() > 1) {
-
-                    fim =
-                            Integer.parseInt(
-                                    intervalo.NUM_INT(1).getText()
-                            );
+                    fim = Integer.parseInt(intervalo.NUM_INT(1).getText());
                 }
 
-                for (int i = inicio;
-                     i <= fim;
-                     i++) {
-
-                    saida.append("        case ")
-                            .append(i)
-                            .append(":\n");
+                for (int i = inicio; i <= fim; i++) {
+                    saida.append("        case ").append(i).append(":\n");
                 }
             }
 
-            for (var cmd :
-                    item.cmd()) {
-
+            for (var cmd : item.cmd()) {
                 visit(cmd);
             }
-
             saida.append("            break;\n");
         }
 
-        if (ctx.T_SENAO() != null) {
-
-            saida.append("        default:\n");
-
-            int totalCmds =
-                    ctx.cmd().size();
-
-            for (int i = 0;
-                 i < totalCmds;
-                 i++) {
-
-                visit(ctx.cmd(i));
+        // Visita o senao (default) usando a mesma lógica dos filhos para não duplicar comandos
+        boolean temSenao = false;
+        for (org.antlr.v4.runtime.tree.ParseTree child : ctx.children) {
+            if (child.getText().equals("senao")) {
+                temSenao = true;
+                saida.append("        default:\n");
+            } else if (temSenao && child instanceof LAParser.CmdContext) {
+                visit(child);
             }
-
-            saida.append("            break;\n");
         }
 
         saida.append("    }\n");
-
         return null;
     }
 
     @Override
     public Void visitDeclaracao_global(LAParser.Declaracao_globalContext ctx) {
-        // ATENÇÃO: Em C, funções e procedimentos ficam ANTES da main().
-        // Garanta que o texto gerado aqui seja colocado no local correto da string final.
-
-        // 1: Verificar se é 'funcao' ou 'procedimento'.
-        // 2: Se for funcao, mapear o tipo de retorno para C (inteiro->int, real->float, etc). Se for procedimento, é "void".
-        // 3: Gerar a assinatura da função: "tipo_retorno nome_funcao("
-        // 4: Percorrer os parâmetros e escrevê-los em C.
-        //         Dica: Se o parâmetro tiver a palavra "var", é passagem por referência (precisa do '*' de ponteiro no C).
-        // 5: Fechar os parênteses da assinatura e abrir a chave "{\n".
-        // 6: Visitar as declarações locais da função.
-        // 7: Visitar os comandos da função.
-        // 8: Fechar a chave da função "}\n".
-
-
         String nome = ctx.IDENT().getText();
 
         String tipoRetorno;
@@ -354,39 +393,31 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
 
             boolean primeiro = true;
 
-            for (var parametro :
-                    ctx.parametros().parametro()) {
+            for (var parametro : ctx.parametros().parametro()) {
 
-                String tipoLA =
-                        parametro.tipo_estendido().getText();
+                String tipoLA = parametro.tipo_estendido().getText();
+
+                // Verifica se o parâmetro é um ponteiro (para não dar erro no C)
+                boolean isPonteiro = false;
+                if (tipoLA.startsWith("^")) {
+                    isPonteiro = true;
+                    tipoLA = tipoLA.substring(1);
+                }
 
                 String tipoC;
 
                 switch (tipoLA) {
-
-                    case "inteiro":
-                        tipoC = "int";
-                        break;
-
-                    case "real":
-                        tipoC = "float";
-                        break;
-
-                    case "literal":
-                        tipoC = "char*";
-                        break;
-
-                    case "logico":
-                        tipoC = "int";
-                        break;
-
-                    default:
-                        tipoC = "int";
+                    case "inteiro": tipoC = "int"; break;
+                    case "real": tipoC = "float"; break;
+                    case "literal": tipoC = "char*"; break;
+                    case "logico": tipoC = "int"; break;
+                    default: tipoC = "int";
                 }
 
-                for (var id :
-                        parametro.identificador()) {
+                // Coloca o asterisco se for ponteiro
+                if (isPonteiro) tipoC += "*";
 
+                for (var id : parametro.identificador()) {
                     if (!primeiro) {
                         saida.append(", ");
                     }
@@ -396,6 +427,8 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
                             .append(id.getText());
 
                     primeiro = false;
+
+                    tabela.adicionar(id.getText(), getTipoLA(tipoLA), TabelaDeSimbolos.Categoria.VARIAVEL);
                 }
             }
         }
@@ -424,11 +457,6 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
 
     @Override
     public Void visitCmdChamada(LAParser.CmdChamadaContext ctx) {
-        // 1: Obter o nome da função que está sendo chamada.
-        // 2: Gerar a chamada: "nome_funcao("
-        // 3: Percorrer as expressões passadas como argumento e concatená-las separadas por vírgula.
-        // 4: Fechar os parênteses e colocar ponto e vírgula: ");\n"
-
         saida.append("    ")
                 .append(ctx.IDENT().getText())
                 .append("(");
@@ -453,9 +481,6 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
 
     @Override
     public Void visitCmdRetorne(LAParser.CmdRetorneContext ctx) {
-        // 1: Obter o texto da expressão que está sendo retornada.
-        // 2: Gerar o comando em C: "return expressao;\n".
-
         saida.append("    return ")
                 .append(
                         ctx.expressao().getText()
@@ -467,14 +492,13 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
 
     // Funções auxiliares para tipagem
     private String traduzExpressao(String expr) {
-
         expr = expr.replace("<>", "!=");
-
         expr = expr.replaceAll("(?<![<>!])=(?!=)", "==");
 
-        expr = expr.replace(" e ", " && ");
-        expr = expr.replace(" ou ", " || ");
-        expr = expr.replace("nao ", "!");
+        expr = expr.replaceAll("\\be\\b", "&&");
+        expr = expr.replaceAll("\\bou\\b", "||");
+        expr = expr.replaceAll("\\bnao\\b", "!");
+        expr = expr.replace("^", "*"); // Converte ponteiro de leitura para C
 
         return expr;
     }
@@ -506,7 +530,10 @@ public class GeradorC extends LAParserBaseVisitor<Void> {
     private class BuscarVariavelVisitor extends LAParserBaseVisitor<TabelaDeSimbolos.TipoLA> {
         @Override
         public TabelaDeSimbolos.TipoLA visitIdentificador(LAParser.IdentificadorContext ctx) {
-            return tabela.verificar(ctx.getText());
+            String nome = ctx.getText();
+            // Limpa colchetes antes de verificar
+            String nomeTabela = nome.replaceAll("\\[.*?\\]", "");
+            return tabela.verificar(nomeTabela);
         }
         @Override
         protected TabelaDeSimbolos.TipoLA aggregateResult(TabelaDeSimbolos.TipoLA aggregate, TabelaDeSimbolos.TipoLA nextResult) {
